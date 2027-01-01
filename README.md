@@ -11,7 +11,7 @@ data or results in it yet.
 | Module | Does |
 |---|---|
 | `splits` | keeps training and test ground a promised distance apart; draws an exact number of labels spread over spatial blocks |
-| `pairs` | picks pairs of views for self-supervised learning and proves that the drawn pairs follow the requested rule |
+| `pairs` | picks pairs of views for self-supervised learning and checks every recorded pair against the requested rule |
 | `labels` | maps raw habitat codes to training classes; a code without a rule is an error |
 | `masks` | averages that ignore empty pixels |
 | `metrics` | macro-F1, AUROC, average precision, log loss, with ties handled and undefined scores left undefined |

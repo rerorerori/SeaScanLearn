@@ -26,6 +26,13 @@ class Views:
                 raise ValueError(f"{name} has {len(getattr(self, name))} rows, expected {n}")
         if self.habitat is not None and len(self.habitat) != n:
             raise ValueError("habitat has the wrong length")
+        for name in ("xy", "range_m", "altitude_m", "look_deg"):       # differences of unsigned or short integers wrap around
+            value = np.array(getattr(self, name), float)
+            if not np.isfinite(value).all():
+                raise ValueError(f"{name} contains NaN or infinity")
+            object.__setattr__(self, name, value)
+        if self.xy.shape != (n, 2):
+            raise ValueError(f"xy has shape {self.xy.shape}, expected ({n}, 2)")
 
     def __len__(self):
         return len(self.block)
@@ -45,14 +52,21 @@ def look_difference(v: Views, a, b):
     return np.abs((v.look_deg[a] - v.look_deg[b] + 180) % 360 - 180)
 
 
+def _check_second_look(v: Views, a: int, b: int):
+    if v.block[a] != v.block[b] or v.line[a] == v.line[b]:
+        raise ValueError(f"row {b} is not a second look at the place of row {a}: "
+                         "same block and another line are needed")
+
+
 def candidates(v: Views, a: int, b: int, policy: str, far_m=400.0, tol_range_m=5.0, tol_altitude_m=1.0, tol_look_deg=15.0):
     """Rows that may replace b, the true second look at the place of a. An empty result is returned, never relaxed."""
+    if policy not in POLICIES:
+        raise ValueError(f"unknown policy {policy!r}; choose from {POLICIES}")
+    _check_second_look(v, a, b)
     if policy == "same_view":
         return np.array([a])
     if policy == "second_pass":
         return np.array([b])
-    if policy not in POLICIES:
-        raise ValueError(f"unknown policy {policy!r}; choose from {POLICIES}")
     ok = (v.line != v.line[a]) & (np.hypot(*(v.xy - v.xy[a]).T) >= far_m)
     if policy.startswith("same_habitat"):
         if v.habitat is None:
@@ -75,14 +89,22 @@ def sample_partner(v: Views, a: int, b: int, policy: str, rng, **tolerances) -> 
 
 @dataclass
 class PairAudit:
-    """Record every pair that enters the loss, then compare the record with the policy that was promised."""
+    """Record every pair that enters the loss, then compare the record with the policy that was promised.
+
+    add(a, b, partner): a and b see one place from two lines, partner is the view that was used in place of b.
+    Every partner is looked up again among candidates(a, b), with the distance and tolerances given here.
+    They must be those used for drawing.
+    """
     views: Views
     policy: str
     far_m: float = 400.0
-    seen: list = field(default_factory=list)
+    tolerances: dict = field(default_factory=dict)      # tol_range_m, tol_altitude_m, tol_look_deg; defaults of candidates()
+    seen: list = field(default_factory=list)            # (a, partner)
+    second: list = field(default_factory=list)          # b
 
-    def add(self, a, b):
-        self.seen.append((int(a), int(b)))
+    def add(self, a, b, partner):
+        self.seen.append((int(a), int(partner)))
+        self.second.append(int(b))
 
     def summary(self) -> dict:
         if not self.seen:
@@ -97,6 +119,7 @@ class PairAudit:
         return out
 
     def verify(self) -> dict:
+        """Raise AssertionError unless every recorded pair was allowed by the policy."""
         s = self.summary()
         want = {"same_view": dict(same_line=1.0, same_block=1.0), "second_pass": dict(same_line=0.0, same_block=1.0),
                 "wrong_place": dict(same_line=0.0, far=1.0),
@@ -105,4 +128,9 @@ class PairAudit:
         bad = {k: (s.get(k), x) for k, x in want.items() if s.get(k) != x}
         if bad:
             raise AssertionError(f"policy {self.policy!r} was promised, but the drawn pairs differ (found, expected): {bad}")
+        wrong = [(a, b, p) for (a, p), b in zip(self.seen, self.second)
+                 if p not in candidates(self.views, a, b, self.policy, far_m=self.far_m, **self.tolerances)]
+        if wrong:
+            raise AssertionError(f"policy {self.policy!r} was promised, but {len(wrong)} of {len(self.seen)} partners are not "
+                                 f"allowed by it; first (a, b, partner): {wrong[0]}")
         return s

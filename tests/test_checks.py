@@ -23,7 +23,7 @@ def run(views, policy, draw=None):
     rng, audit = np.random.default_rng(1), sl.PairAudit(views, policy)
     for a, b in sl.second_pass_pairs(views):
         try:
-            audit.add(a, sl.sample_partner(views, a, b, draw or policy, rng))
+            audit.add(a, b, sl.sample_partner(views, a, b, draw or policy, rng))
         except LookupError:
             pass
     return audit
@@ -46,7 +46,8 @@ def test_miscoded_arm_is_caught(views, asked, drawn):
 
 def test_one_wrong_pair_among_many_is_caught(views):
     audit = run(views, "same_view")
-    audit.add(*sl.second_pass_pairs(views)[0])
+    a, b = sl.second_pass_pairs(views)[0]
+    audit.add(a, b, b)
     with pytest.raises(AssertionError):
         audit.verify()
 
@@ -170,6 +171,8 @@ NAN = float("nan")
     lambda: sl.confusion([.9], [1], 2),
     lambda: sl.confusion([], [], 2),
     lambda: sl.macro_f1(np.zeros((2, 2))),
+    lambda: sl.macro_f1([[2, -1], [0, 1]]),                                   # used to give 1.67
+    lambda: sl.macro_f1(np.ones((2, 3))),
     lambda: sl.masked_mean(np.ones((1, 1, 1, 2)), np.array([[[1, NAN]]])),
     lambda: sl.masked_mean(np.ones((1, 1, 1, 2)), np.array([[[2, -1]]])),
     lambda: sl.masked_mean(np.full((1, 1, 1, 2), NAN), np.ones((1, 1, 2))),
@@ -178,3 +181,42 @@ def test_bad_numbers_are_refused(call):
     """Every one of these returned a number, or NaN, without complaint in the first version."""
     with pytest.raises(ValueError):
         call()
+
+
+def two_places(**change):
+    """Rows 0 and 1: one place from two lines. Row 2: 500 m away on a third line, seen like row 1 except for what is changed."""
+    alike = dict(side=0, range_m=20.0, altitude_m=10.0, look_deg=90.0, setting=50, habitat=3)
+    columns = {k: np.array([v, v, change.get(k, v)]) for k, v in alike.items()}
+    return sl.Views(block=np.array([0, 0, 1]), line=np.array([0, 1, 2]), xy=np.array([[0, 0], [0, 0], [500, 0]]), **columns)
+
+
+@pytest.mark.parametrize("change", [{}, dict(side=1), dict(range_m=50.0), dict(altitude_m=12.0), dict(look_deg=270.0),
+                                    dict(setting=100)])
+def test_audit_checks_the_viewing_conditions(change):
+    """The first version accepted every one of these as a matched pair."""
+    audit = sl.PairAudit(two_places(**change), "same_habitat_matched")
+    audit.add(0, 1, 2)
+    if change:
+        with pytest.raises(AssertionError, match="not allowed"):
+            audit.verify()
+    else:
+        assert audit.verify()["pairs"] == 1
+
+
+def views_of(xy, block, line, **more):
+    one = np.ones(len(xy))
+    return sl.Views(**dict(block=np.array(block), line=np.array(line), side=one, xy=xy, range_m=one, altitude_m=one,
+                           look_deg=one, setting=one) | more)
+
+
+def test_audit_checks_the_very_row_of_the_same_view():
+    audit = sl.PairAudit(views_of(np.zeros((3, 2)), [0, 0, 0], [0, 0, 1], side=np.array([0, 1, 0])), "same_view")
+    audit.add(0, 2, 1)                                          # same block and line, but the other side
+    with pytest.raises(AssertionError, match="not allowed"):
+        audit.verify()
+
+
+def test_short_integers_do_not_wrap_around():
+    v = views_of(np.array([[1, 0], [1, 0], [0, 0]], np.uint16), [0, 0, 1], [0, 1, 2], look_deg=np.array([10, 10, 200], np.uint8))
+    assert len(candidates(v, 0, 1, "wrong_place")) == 0         # 1 m away, 65535 m in unsigned 16-bit numbers
+    assert sl.pairs.look_difference(v, 0, 2) == 170

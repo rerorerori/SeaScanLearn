@@ -32,6 +32,8 @@ def confusion(truth, guess, classes: int) -> np.ndarray:
 def macro_f1(cm) -> float:
     """Mean F1 over the classes that occur in truth or guess."""
     cm = np.asarray(cm, float)
+    if cm.ndim != 2 or cm.shape[0] != cm.shape[1] or not (np.isfinite(cm) & (cm >= 0)).all():
+        raise ValueError("the confusion matrix must be square, finite and not negative")
     size = cm.sum(0) + cm.sum(1)
     if not size.sum() > 0:
         raise ValueError("the confusion matrix is empty")
