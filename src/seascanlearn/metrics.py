@@ -2,10 +2,30 @@
 import numpy as np
 
 
+def _classes(values, classes: int, n: int | None = None) -> np.ndarray:
+    """Class indices as integers. Refuses -1 (left out), fractions and another number of samples."""
+    v = np.asarray(values)
+    if v.ndim != 1 or not len(v) or n not in (None, len(v)):
+        raise ValueError(f"expected one class index for each of {n or 'at least 1'} samples, got shape {v.shape}")
+    if not np.isin(v, np.arange(classes)).all():
+        raise ValueError(f"class indices must be whole numbers from 0 to {classes - 1}; leave unlabelled samples out first")
+    return v.astype(int)
+
+
+def _binary(positive, score):
+    y, s = np.asarray(positive), np.asarray(score, float)
+    if y.ndim != 1 or y.shape != s.shape:
+        raise ValueError(f"shapes do not fit: {y.shape} and {s.shape}")
+    if not np.isin(y, (0, 1)).all():
+        raise ValueError("labels must be 0 or 1; leave unlabelled samples out first")
+    if np.isnan(s).any():
+        raise ValueError("scores contain NaN, which cannot be ranked")
+    return y.astype(bool), s
+
+
 def confusion(truth, guess, classes: int) -> np.ndarray:
-    truth, guess = np.asarray(truth, int), np.asarray(guess, int)
-    if min(truth.min(), guess.min()) < 0 or max(truth.max(), guess.max()) >= classes:
-        raise ValueError("a class index is outside the range")
+    truth = _classes(truth, classes)
+    guess = _classes(guess, classes, len(truth))
     return np.bincount(truth * classes + guess, minlength=classes**2).reshape(classes, classes)
 
 
@@ -13,11 +33,13 @@ def macro_f1(cm) -> float:
     """Mean F1 over the classes that occur in truth or guess."""
     cm = np.asarray(cm, float)
     size = cm.sum(0) + cm.sum(1)
+    if not size.sum() > 0:
+        raise ValueError("the confusion matrix is empty")
     return float((2 * np.diag(cm)[size > 0] / size[size > 0]).mean())
 
 
 def auroc(positive, score) -> float:
-    y, s = np.asarray(positive, bool), np.asarray(score, float)
+    y, s = _binary(positive, score)
     if y.all() or not y.any():
         return float("nan")
     _, inv, n = np.unique(s, return_inverse=True, return_counts=True)
@@ -27,7 +49,7 @@ def auroc(positive, score) -> float:
 
 
 def average_precision(positive, score) -> float:
-    y, s = np.asarray(positive, bool), np.asarray(score, float)
+    y, s = _binary(positive, score)
     if not y.any():
         return float("nan")
     o = np.argsort(-s, kind="stable")
@@ -38,6 +60,10 @@ def average_precision(positive, score) -> float:
 
 
 def nll(truth, prob, floor=1e-6) -> float:
-    p = np.clip(np.asarray(prob, float), floor, 1)
+    p = np.asarray(prob, float)
+    if p.ndim != 2 or not (np.isfinite(p) & (p >= 0)).all() or not np.allclose(p.sum(1), 1, atol=1e-3):
+        raise ValueError("prob must be (samples, classes) with probabilities that add up to 1")
+    truth = _classes(truth, p.shape[1], len(p))
+    p = np.clip(p, floor, 1)
     p /= p.sum(1, keepdims=True)
-    return float(-np.log(p[np.arange(len(p)), np.asarray(truth, int)]).mean())
+    return float(-np.log(p[np.arange(len(p)), truth]).mean())

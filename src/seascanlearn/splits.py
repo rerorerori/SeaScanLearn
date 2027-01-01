@@ -11,6 +11,8 @@ def check_separation(train_xy, test_xy, min_distance_m: float) -> float:
     train_xy, test_xy = (np.unique(np.asarray(q, float), axis=0) for q in (train_xy, test_xy))
     if not len(train_xy) or not len(test_xy):
         raise ValueError("empty split")
+    if not (np.isfinite(train_xy).all() and np.isfinite(test_xy).all() and np.isfinite(min_distance_m)):
+        raise ValueError("positions and distance must be finite, otherwise an overlap goes unnoticed")
     best = min(float(np.hypot(*(train_xy[:, None] - part[None]).transpose(2, 0, 1)).min())
                for part in np.array_split(test_xy, max(1, len(test_xy) // 500)))
     if best < min_distance_m:
@@ -24,8 +26,8 @@ def draw_budget(cell_id, block_id, total: int, blocks: int, seed: int) -> np.nda
     Cells are ordered by id first, so two models that keep the same cells also get the same labels.
     Blocks that are too small are not used. Raises when the promised number cannot be reached.
     """
-    if total % blocks:
-        raise ValueError("total must be a multiple of blocks")
+    if total < 1 or blocks < 1 or total % blocks:
+        raise ValueError("total must be a positive multiple of blocks")
     each, rng = total // blocks, np.random.default_rng(seed)
     cell_id, block_id = np.asarray(cell_id), np.asarray(block_id)
     if len(np.unique(cell_id)) != len(cell_id):

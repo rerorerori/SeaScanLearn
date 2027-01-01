@@ -149,3 +149,32 @@ def test_record_needs_every_check(tmp_path):
     e = sl.Experiment("C", "second_pass", {}, {}, dict(pair_identity="ok"))
     with pytest.raises(AssertionError, match="spatial_leakage"):
         e.write(tmp_path / "e.json")
+
+
+NAN = float("nan")
+
+
+@pytest.mark.parametrize("call", [
+    lambda: sl.check_separation([[0, 0], [NAN, 0]], [[0, 0]], 10),            # overlap hidden by one missing position
+    lambda: sl.check_separation([[0, 0]], [[np.inf, 0]], 10),
+    lambda: sl.check_separation([[0, 0]], [[0, 0]], NAN),
+    lambda: sl.draw_budget([1], [1], 0, 1, 0),
+    lambda: sl.nll([-1], [[.1, .9]]),                                         # -1 would pick the last class
+    lambda: sl.nll([0], [[.1, .9], [.5, .5]]),
+    lambda: sl.nll([0], [[NAN, .9]]),
+    lambda: sl.nll([0], [[-1, 2]]),
+    lambda: sl.auroc([1, 0, 1], [.1, NAN, .3]),
+    lambda: sl.average_precision([1, 0, 1], [.1, NAN, .3]),                   # used to give a perfect 1.0
+    lambda: sl.auroc([-1, 0, 1], [.9, .1, .3]),
+    lambda: sl.confusion([0], [0, 1], 2),
+    lambda: sl.confusion([.9], [1], 2),
+    lambda: sl.confusion([], [], 2),
+    lambda: sl.macro_f1(np.zeros((2, 2))),
+    lambda: sl.masked_mean(np.ones((1, 1, 1, 2)), np.array([[[1, NAN]]])),
+    lambda: sl.masked_mean(np.ones((1, 1, 1, 2)), np.array([[[2, -1]]])),
+    lambda: sl.masked_mean(np.full((1, 1, 1, 2), NAN), np.ones((1, 1, 2))),
+])
+def test_bad_numbers_are_refused(call):
+    """Every one of these returned a number, or NaN, without complaint in the first version."""
+    with pytest.raises(ValueError):
+        call()
