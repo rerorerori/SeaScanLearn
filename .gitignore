@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.vscode/
+.idea/
+.env
+# data, recordings and weights stay out of the repository
+/data/
+/runs/
+*.npz
+*.xtf
+*.jsf
+*.sdf
+*.pt
+*.pth
+*.ckpt
+*.safetensors

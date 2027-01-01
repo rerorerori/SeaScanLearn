@@ -1,0 +1,151 @@
+"""Each check must pass on correct input and fail on input that was broken on purpose."""
+import itertools
+
+import numpy as np
+import pytest
+
+import seascanlearn as sl
+from seascanlearn.pairs import candidates
+
+
+@pytest.fixture
+def views():
+    rng = np.random.default_rng(0)
+    place = rng.uniform(0, 5000, (150, 2))
+    row = [(p, q) for p in range(150) for q in rng.choice(12, 3, replace=False)]
+    p, line = np.array(row).T
+    n = len(p)
+    return sl.Views(p, line, rng.integers(0, 2, n), place[p], rng.uniform(20, 90, n), rng.uniform(5, 15, n),
+                    rng.choice([0., 180.], n), rng.choice([75, 100], n), (p % 3))
+
+
+def run(views, policy, draw=None):
+    rng, audit = np.random.default_rng(1), sl.PairAudit(views, policy)
+    for a, b in sl.second_pass_pairs(views):
+        try:
+            audit.add(a, sl.sample_partner(views, a, b, draw or policy, rng))
+        except LookupError:
+            pass
+    return audit
+
+
+@pytest.mark.parametrize("policy", sl.POLICIES)
+def test_policy_delivers_what_it_promises(views, policy):
+    s = run(views, policy).verify()
+    assert s["pairs"] > 10
+
+
+@pytest.mark.parametrize("asked,drawn", [("same_view", "second_pass"), ("second_pass", "same_view"),
+                                         ("second_pass", "same_habitat"), ("same_habitat", "wrong_place"),
+                                         ("wrong_place", "second_pass")])
+def test_miscoded_arm_is_caught(views, asked, drawn):
+    """First case: a mistake that really happened, a 'same pass' arm that silently used second passes."""
+    with pytest.raises(AssertionError, match="promised"):
+        run(views, asked, drawn).verify()
+
+
+def test_one_wrong_pair_among_many_is_caught(views):
+    audit = run(views, "same_view")
+    audit.add(*sl.second_pass_pairs(views)[0])
+    with pytest.raises(AssertionError):
+        audit.verify()
+
+
+def test_empty_audit_is_not_a_pass(views):
+    with pytest.raises(AssertionError):
+        sl.PairAudit(views, "same_view").verify()
+
+
+def test_second_pass_pairs_match_brute_force(views):
+    want = {frozenset(q) for q in itertools.combinations(range(len(views)), 2)
+            if views.block[q[0]] == views.block[q[1]] and views.line[q[0]] != views.line[q[1]]}
+    got = [frozenset(q.tolist()) for q in sl.second_pass_pairs(views)]
+    assert set(got) == want and len(got) == len(want)
+
+
+def test_matched_partner_keeps_the_viewing_conditions(views):
+    n = 0
+    for a, b in sl.second_pass_pairs(views):
+        c = candidates(views, a, b, "same_habitat_matched")
+        n += len(c)
+        assert (np.abs(views.range_m[c] - views.range_m[b]) <= 5).all() and (views.setting[c] == views.setting[b]).all()
+        assert (np.abs(views.altitude_m[c] - views.altitude_m[b]) <= 1).all() and (views.side[c] == views.side[b]).all()
+        assert (views.look_deg[c] == views.look_deg[b]).all() and (views.block[c] != views.block[a]).all()
+    assert n
+
+
+def test_split_distance():
+    a, b = np.array([[0., 0], [100, 0]]), np.array([[700., 0], [900, 0]])
+    assert sl.check_separation(a, b, 500) == 600
+    with pytest.raises(sl.LeakageError):
+        sl.check_separation(np.vstack([a, [[650., 0]]]), b, 500)
+
+
+def test_budget_is_exact_and_repeatable():
+    rng = np.random.default_rng(0)
+    cell, block = rng.permutation(5000), np.repeat(np.arange(25), 200)
+    i = sl.draw_budget(cell, block, 1000, 10, 3)
+    assert len(np.unique(i)) == 1000 and np.unique(block[i], return_counts=True)[1].tolist() == [100] * 10
+    o = rng.permutation(5000)                                   # another storage order, same labels
+    assert set(cell[i]) == set(cell[o][sl.draw_budget(cell[o], block[o], 1000, 10, 3)])
+
+
+def test_budget_refuses_to_come_up_short():
+    with pytest.raises(ValueError, match="blocks hold"):
+        sl.draw_budget(np.arange(900), np.repeat(np.arange(10), 90), 1000, 10, 0)
+    with pytest.raises(ValueError, match="repeat"):
+        sl.draw_budget(np.zeros(1000, int), np.repeat(np.arange(10), 100), 1000, 10, 0)
+
+
+def test_class_map():
+    three = sl.ClassMap("three", ("sediment", "maerl", "rock"), {1: "sediment", 2: "sediment", 5: "maerl", 7: "rock", 9: None})
+    assert three.apply([1, 2, 5, 7, 9]).tolist() == [0, 0, 1, 2, -1]
+    with pytest.raises(KeyError):
+        three.apply([1, 4])
+    with pytest.raises(ValueError):
+        sl.ClassMap("bad", ("sand",), {1: "mud"})
+
+
+def test_mask_ignores_empty_pixels():
+    f, w = np.ones((2, 3, 4, 4)), np.zeros((2, 4, 4))
+    w[:, :2] = 1
+    f[:, :, 2:] = np.nan                                         # whatever sits in empty pixels must not matter
+    assert np.allclose(sl.masked_mean(f, w), 1)
+    with pytest.raises(ValueError):
+        sl.masked_mean(f, np.zeros((2, 4, 4)))
+
+
+def test_scores_match_their_definitions():
+    rng = np.random.default_rng(0)
+    y, s = rng.random(300) < .2, np.round(rng.random(300), 1)     # many ties
+    d = s[y][:, None] - s[~y][None]
+    assert sl.auroc(y, s) == pytest.approx((d > 0).mean() + (d == 0).mean() / 2)
+    ap, before = 0, 0
+    for t in np.unique(s)[::-1]:
+        k = s >= t
+        ap += ((y & k).sum() - before) / y.sum() * (y & k).sum() / k.sum()
+        before = (y & k).sum()
+    assert sl.average_precision(y, s) == pytest.approx(ap)
+    assert np.isnan(sl.auroc(np.ones(3), [1, 2, 3])) and np.isnan(sl.average_precision(np.zeros(3), [1, 2, 3]))
+    cm = sl.confusion([0, 0, 1, 2], [0, 1, 1, 0], 3)
+    assert sl.macro_f1(cm) == pytest.approx((.5 + 2 / 3 + 0) / 3)
+    assert sl.nll([0, 1], [[1, 0], [.5, .5]]) == pytest.approx(np.log(2) / 2, abs=1e-5)
+
+
+def test_cache_refuses_another_experiment(tmp_path):
+    def e(**k):
+        return sl.Experiment("C", "second_pass", {"a.npz": "1"}, dict(seed=0, steps=2000) | k)
+    f = tmp_path / "x.npz"
+    sl.save_cached(f, e(), score=np.array([.5]))
+    assert sl.load_cached(f, e())["score"][0] == .5
+    with pytest.raises(sl.CacheError):
+        sl.load_cached(f, e(seed=1))
+    np.savez(f, score=np.array([.5]))                             # old file without identity
+    with pytest.raises(sl.CacheError):
+        sl.load_cached(f, e())
+
+
+def test_record_needs_every_check(tmp_path):
+    e = sl.Experiment("C", "second_pass", {}, {}, dict(pair_identity="ok"))
+    with pytest.raises(AssertionError, match="spatial_leakage"):
+        e.write(tmp_path / "e.json")
