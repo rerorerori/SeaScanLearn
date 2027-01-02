@@ -21,6 +21,12 @@ class Views:
 
     def __post_init__(self):
         n = len(self.block)
+        for name in ("block", "line", "side", "setting", "habitat"):   # a list == a number is one answer, not one per row
+            if getattr(self, name) is not None:
+                value = np.asarray(getattr(self, name))
+                if value.ndim != 1:
+                    raise ValueError(f"{name} has shape {value.shape}, expected one value per row")
+                object.__setattr__(self, name, value)
         for name in ("line", "side", "xy", "range_m", "altitude_m", "look_deg", "setting"):
             if len(getattr(self, name)) != n:
                 raise ValueError(f"{name} has {len(getattr(self, name))} rows, expected {n}")

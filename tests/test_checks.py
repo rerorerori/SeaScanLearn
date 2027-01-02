@@ -220,3 +220,62 @@ def test_short_integers_do_not_wrap_around():
     v = views_of(np.array([[1, 0], [1, 0], [0, 0]], np.uint16), [0, 0, 1], [0, 1, 2], look_deg=np.array([10, 10, 200], np.uint8))
     assert len(candidates(v, 0, 1, "wrong_place")) == 0         # 1 m away, 65535 m in unsigned 16-bit numbers
     assert sl.pairs.look_difference(v, 0, 2) == 170
+
+
+@pytest.mark.parametrize("call", [
+    lambda: sl.masked_mean(np.ones((1, 2, 2, 2, 3)), np.ones((1, 2, 2, 3))),  # used to return one row per column
+    lambda: sl.masked_mean(np.ones((2, 3, 4)), np.ones((2, 4))),
+    lambda: sl.draw_budget([0, 1], [0, 0, 0, 0], 2, 1, 0),                    # the surplus blocks were ignored
+    lambda: sl.draw_budget(np.arange(20), np.repeat([0, 1], 10), 5, 2, 0),    # 2 x 2 is not 5
+    lambda: sl.check_separation([[0, 0, 0]], [[10, 0, 100]], 5),              # the third column was ignored
+    lambda: sl.check_separation([[0, 0]], [[0, 0]], -5),
+    lambda: views_of(np.zeros((2, 2)), [[0], [0]], [0, 1]),
+])
+def test_wrong_shapes_are_refused(call):
+    """Found by a reader of the code. All but the second and the fourth returned a result without complaint."""
+    with pytest.raises(ValueError):
+        call()
+
+
+def test_lists_work_like_arrays():
+    """A list of lines compared with one line gave a single True, and the line of row a itself was allowed."""
+    column = dict(range_m=[20] * 4, altitude_m=[10] * 4, look_deg=[0] * 4)
+    v = sl.Views(block=[0, 0, 1, 1], line=[0, 1, 0, 1], side=[0] * 4, setting=[50] * 4, habitat=[1] * 4,
+                 xy=[[0, 0], [0, 0], [500, 0], [500, 0]], **column)
+    for policy in ("wrong_place", "same_habitat_matched"):
+        assert candidates(v, 0, 1, policy).tolist() == [3]
+    assert sl.second_pass_pairs(v).tolist() == [[0, 1], [2, 3]]
+
+
+def test_look_direction_passes_north():
+    v = views_of(np.array([[0, 0], [0, 0], [500, 0]]), [0, 0, 1], [0, 1, 2], look_deg=[5, 5, 355], habitat=[1, 1, 1])
+    assert candidates(v, 0, 1, "same_habitat_matched").tolist() == [2]
+
+
+def test_two_unknown_habitats_are_not_the_same():
+    v = views_of(np.array([[0, 0], [0, 0], [500, 0]]), [0, 0, 1], [0, 1, 2], habitat=[-1, -1, -1])
+    assert not len(candidates(v, 0, 1, "same_habitat"))
+
+
+@pytest.mark.parametrize("change", [dict(name="D"), dict(pair_policy="same_view"), dict(data={"a.npz": "2"}),
+                                    dict(settings={"seed": 1})])
+def test_everything_in_the_record_changes_the_key(change):
+    same = dict(name="C", pair_policy="second_pass", data={"a.npz": "1"}, settings={"seed": 0})
+    assert sl.Experiment(**same).key() == sl.Experiment(**same).key() != sl.Experiment(**same | change).key()
+
+
+def test_number_keys_are_refused():
+    with pytest.raises(TypeError, match="text"):                  # {1: "rock"} and {"1": "rock"} had one key
+        sl.Experiment("C", "second_pass", {}, {"classes": [{1: "rock"}]}).key()
+
+
+def test_cache_uses_the_very_path_and_survives_a_failed_write(tmp_path):
+    e, f = sl.Experiment("C", "second_pass", {}, {}), tmp_path / "cache"
+    sl.save_cached(f, e, score=np.array([.5]))
+
+    class Broken:
+        def __array__(self, *a, **k):
+            raise RuntimeError("stopped halfway")
+    with pytest.raises(RuntimeError):
+        sl.save_cached(f, e, score=np.array([.7]), other=Broken())
+    assert sl.load_cached(f, e)["score"][0] == .5 and [p.name for p in tmp_path.iterdir()] == ["cache"]
